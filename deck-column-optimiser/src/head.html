@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Deck column optimiser</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: engineering calculation sheet, exact and calm
+   IDEA: a bridge drawing sheet - black-line elevation with its moment diagram drawn on it
+   PICTURE: loads above, frame in black, moment filled on deck and columns, envelope dashed
+   COLOUR and TYPE: cobalt title strip, white sheet, pale cobalt zones; Space Grotesk 600 + Inter
+   LAYOUT: controls left, drawing + traffic slider + key moments right */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0b0f1a,#e8ebf5);--mute:light-dark(#566078,#9aa3b8);--zone:light-dark(#eef2ff,#111934);--line:light-dark(#d3daf0,#28324f);--acc:light-dark(#1240e0,#7d97ff);--des:light-dark(#257de0,#338ced);--lm:light-dark(#f47230,#e76624);--g:light-dark(#566078,#9aa3b8)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:600;line-height:1.1;margin:0;text-wrap:balance}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
+.fig{position:relative;min-height:340px}.fig>svg,.fig>canvas{position:absolute;inset:0;width:100%;height:100%}
+.scroll{overflow-x:auto}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
