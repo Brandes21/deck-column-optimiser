@@ -42,6 +42,7 @@ input[type=range]{width:100%;min-height:32px;accent-color:#1240e0}
 .btn:disabled{opacity:.6;cursor:progress}
 .prog{height:6px;border-radius:3px;background:var(--line);margin-top:8px;overflow:hidden}.prog i{display:block;height:100%;width:0;background:var(--acc)}
 .seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px;margin-bottom:10px}
+.seg.one{grid-template-columns:1fr}
 .seg label{position:relative}.seg input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
 .seg span{display:flex;align-items:center;justify-content:center;min-height:40px;border-radius:6px;font-size:14px;text-align:center;padding:2px 6px}
 .seg input:checked+span{background:#1240e0;color:#fff;font-weight:600}.seg input:focus-visible+span{outline:2px solid var(--acc);outline-offset:1px}
@@ -84,7 +85,14 @@ details{font-size:14px}summary{cursor:pointer;font-weight:600;min-height:32px}de
       <div class="sl"><div class="top"><label for="a2">Right cantilever a₂</label><span class="num" id="a2v"></span></div>
         <input type="range" id="a2" min="0" max="15" step="0.01" value="6">
         <div class="rng"><span>min</span><input type="number" id="a2min" value="0" step="0.5" aria-label="a2 minimum"><span>max</span><input type="number" id="a2max" value="15" step="0.5" aria-label="a2 maximum"></div></div>
-      <label class="chk"><input type="checkbox" id="sym"> Keep a₁ = a₂ (symmetric)</label>
+      <label class="chk"><input type="checkbox" id="sym" checked> Keep a₁ = a₂ (symmetric)</label>
+    </fieldset>
+    <fieldset><legend>Support layout</legend>
+      <div class="seg one" role="radiogroup" aria-label="Support layout">
+        <label><input type="radio" name="lay" value="rigid" checked><span>Rigid joints, fixed bases</span></label>
+        <label><input type="radio" name="lay" value="hinged"><span>Outer columns hinged top + bottom, middle fixed</span></label>
+        <label><input type="radio" name="lay" value="pinbase"><span>Rigid joints, pinned bases</span></label>
+      </div>
     </fieldset>
     <fieldset><legend>Traffic LM1</legend>
       <div class="row"><label for="nl">Number of lanes</label><input type="number" id="nl" value="2" min="1" max="6" step="1"></div>
@@ -127,6 +135,7 @@ details{font-size:14px}summary{cursor:pointer;font-weight:600;min-height:32px}de
       <span><i style="background:var(--g)"></i>G, self-weight</span>
       <span><i style="background:var(--lm)"></i>LM1 traffic</span>
       <span>Moments in kNm</span>
+      <label class="chk" style="margin:0 0 0 auto;color:var(--ink)"><input type="checkbox" id="defl"> Show deflection<span id="deflsc"></span></label>
     </div>
     <div class="trk">
       <div class="top"><label for="tx"><b>Traffic position:</b> tandem axles at</label><span class="num" id="txv"></span></div>
@@ -223,12 +232,14 @@ const FE = (() => {
       for (let a = 0; a < 6; a++) for (let b = 0; b < 6; b++) add(dofs[a], dofs[b], kl[a][b]);
       el.push({ l, r1: kl[2], r2: kl[5] });
     }
-    const cols = ci.map(n => column(p.E, p.col.b, p.col.t, p.col.H, p.col.top, p.col.base));
+    const pick = (v, i) => (Array.isArray(v) ? v[i] : v);   // per-column 'top'/'base' or one value for all
+    const cols = ci.map((n, i) => column(p.E, p.col.b, p.col.t, p.col.H, pick(p.col.top, i), pick(p.col.base, i)));
     cols.forEach((c, m) => {
       const n = ci[m];
       c.keep.forEach((a, i) => c.keep.forEach((b, j) => add(3 * n + a, 3 * n + b, c.Kred[i][j])));
     });
-    if (p.col.top !== 'mono' && p.col.base === 'pinned') add(3 * ci[1], 3 * ci[1], 1e3 * EA); // fixed bearing at middle column
+    // no column gives horizontal stiffness (all hinged somewhere): add a fixed bearing at the middle column
+    if (cols.reduce((s, c) => s + c.Kred[0][0], 0) < 1e-9 * EA) add(3 * ci[1], 3 * ci[1], 1e3 * EA);
     cholBand(K, nd, w);
     const solve = F => solveBand(K, nd, w, F);
     // section moments (sagging +) at element ends, given displacement vector
@@ -362,7 +373,7 @@ const FE = (() => {
     on.forEach(a => { const k = m.xs.findIndex(x => Math.abs(x - a.x) < 1e-9); F[3 * k + 1] -= a.P; });
     const d = m.solve(F), M = new Float64Array(m.ns), C = new Float64Array(6);
     m.secMoments(d, M, w); m.colMoments(d, C);
-    return { sx: m.sx, M, C, ci: m.ci, xs: m.xs };
+    return { sx: m.sx, M, C, ci: m.ci, xs: m.xs, d };
   }
 
   return { analyze, objective, lm1, model, snapshot };
@@ -376,8 +387,8 @@ const num = id => parseFloat($(id).value);
 const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
 const tick = () => new Promise(r => setTimeout(r, 0));
 const IDS = ['L', 'nl', 'udl', 'gon', 'tson', 'fG', 'fQ', 'a1', 'a2', 'a1min', 'a1max', 'a2min', 'a2max', 'sym', 'db', 'dh', 'cb', 'ct', 'cH', 'gc', 'tx'];
-try { const s = JSON.parse(localStorage.getItem('deckopt3') || 'null'); if (s) for (const k of IDS) if (k in s) { const el = $(k); if (el.type === 'checkbox') el.checked = s[k]; else el.value = s[k]; } } catch (e) {}
-const save = () => { try { const o = {}; for (const k of IDS) { const el = $(k); o[k] = el.type === 'checkbox' ? el.checked : el.value; } localStorage.setItem('deckopt3', JSON.stringify(o)); } catch (e) {} };
+try { const s = JSON.parse(localStorage.getItem('deckopt4') || 'null'); if (s) for (const k of IDS) if (k in s) { const el = $(k); if (el.type === 'checkbox') el.checked = s[k]; else el.value = s[k]; } } catch (e) {}
+const save = () => { try { const o = {}; for (const k of IDS) { const el = $(k); o[k] = el.type === 'checkbox' ? el.checked : el.value; } localStorage.setItem('deckopt4', JSON.stringify(o)); } catch (e) {} };
 
 let R = null, S = null, P = null, OPT = null, running = false;
 
@@ -393,8 +404,8 @@ function limits() {
 }
 function params() {
   const L = num('L'), xB = L / 2, a1 = +$('a1').value, a2 = +$('a2').value, b = num('db'), h = num('dh');
-  return { L, xB, a1, a2, x: [a1, xB, L - a2], E: 34e6, deck: { b, h },
-    col: { b: num('cb'), t: num('ct'), H: num('cH'), top: 'mono', base: 'fixed' },
+  return { L, xB, a1, a2, x: [a1, xB, L - a2], E: 33e6, deck: { b, h },
+    col: { b: num('cb'), t: num('ct'), H: num('cH'), ...LAYOUTS[layout()] },
     g: $('gon').checked ? b * h * num('gc') : 0, gam: { Gsup: fac('fG'), Ginf: fac('fG'), Q: fac('fQ') }, lm1: lm1(b) };
 }
 function lm1(b) {
@@ -411,6 +422,11 @@ const FX = {
   mean: 'min&nbsp; ⅓ Σ<sub>i</sub> | |M<sub>hog,i</sub>| − M<sub>sag</sub> |',
   minmax: 'min&nbsp; max( |M<sub>hog,A</sub>|, |M<sub>hog,B</sub>|, |M<sub>hog,C</sub>|, M<sub>sag</sub> )' };
 const showFx = () => { $('fx').innerHTML = FX[mode()] + (mode() === 'minmax' ? '' : '<div style="font-size:12px;color:var(--mute)">i = A, B, C</div>'); };
+const LAYOUTS = {
+  rigid: { top: ['mono', 'mono', 'mono'], base: ['fixed', 'fixed', 'fixed'] },
+  hinged: { top: ['bearing', 'mono', 'bearing'], base: ['pinned', 'fixed', 'pinned'] },
+  pinbase: { top: ['mono', 'mono', 'mono'], base: ['pinned', 'pinned', 'pinned'] } };
+const layout = () => (document.querySelector('input[name=lay]:checked') || {}).value || 'rigid';
 const mode = () => (document.querySelector('input[name=obj]:checked') || {}).value || 'maxgap';
 const fac = id => { const v = num(id); return Number.isFinite(v) && v >= 0 ? v : 1; };
 const meshE = L => Math.max(0.25, L / 400);
@@ -473,14 +489,17 @@ function drawDeck() {
     const cx = X(x), mb = S.C[2 * c], mt = S.C[2 * c + 1];
     o += `<path d="M${cx},${yD}L${cx + mt * k},${yD}L${cx + mb * k},${yb}L${cx},${yb}Z" fill="var(--des)" fill-opacity=".28" stroke="var(--des)" stroke-width="2" stroke-linejoin="round"/>`;
     const tx = cx + mb * k + (mb >= 0 ? 6 : -6);
-    o += `<text x="${tx}" y="${yb - 6}" text-anchor="${mb >= 0 ? 'start' : 'end'}" font-size="11" style="fill:var(--des)">${nf(mb)}</text>`;
+    if (Math.abs(mb) > 0.5) o += `<text x="${tx}" y="${yb - 6}" text-anchor="${mb >= 0 ? 'start' : 'end'}" font-size="11" style="fill:var(--des)">${nf(mb)}</text>`;
   });
   // structure in black
   o += `<line x1="${X(0)}" x2="${X(P.L)}" y1="${yD}" y2="${yD}" stroke="var(--ink)" stroke-width="3" stroke-linecap="square"/>`;
   P.x.forEach((x, c) => {
     const cx = X(x);
-    o += `<line x1="${cx}" x2="${cx}" y1="${yD}" y2="${yb}" stroke="var(--ink)" stroke-width="3"/><line x1="${cx - 14}" x2="${cx + 14}" y1="${yb}" y2="${yb}" stroke="var(--ink)" stroke-width="2"/>`;
-    for (let q = -12; q <= 15; q += 6) o += `<line x1="${cx + q}" y1="${yb}" x2="${cx + q - 5}" y2="${yb + 6}" stroke="var(--ink)" stroke-width="1.2"/>`;
+    const tp = P.col.top[c], bs = P.col.base[c];
+    o += `<line x1="${cx}" x2="${cx}" y1="${yD}" y2="${yb}" stroke="var(--ink)" stroke-width="3"/>`;
+    if (bs === 'fixed') { o += `<line x1="${cx - 14}" x2="${cx + 14}" y1="${yb}" y2="${yb}" stroke="var(--ink)" stroke-width="2"/>`; for (let q = -12; q <= 15; q += 6) o += `<line x1="${cx + q}" y1="${yb}" x2="${cx + q - 5}" y2="${yb + 6}" stroke="var(--ink)" stroke-width="1.2"/>`; }
+    else { o += `<circle cx="${cx}" cy="${yb}" r="4" fill="var(--bg)" stroke="var(--ink)" stroke-width="2"/><path d="M${cx},${yb + 4}l-8,10h16z" fill="none" stroke="var(--ink)" stroke-width="1.6"/><line x1="${cx - 13}" x2="${cx + 13}" y1="${yb + 14}" y2="${yb + 14}" stroke="var(--ink)" stroke-width="1.6"/>`; }
+    if (tp !== 'mono') o += `<circle cx="${cx}" cy="${yD + 6}" r="4" fill="var(--bg)" stroke="var(--ink)" stroke-width="2"/>`;
   });
   // loads
   const arrows = (y0, y1, col, step) => { let a = ''; const n = Math.max(6, Math.round(P.L / step)); for (let i = 0; i <= n; i++) { const x = X(P.L * i / n); a += `<line x1="${x}" x2="${x}" y1="${y0}" y2="${y1 - 4}" stroke="${col}" stroke-width="1.3"/><path d="M${x - 3},${y1 - 5}l3,5l3,-5z" fill="${col}"/>`; } return a + `<line x1="${X(0)}" x2="${X(P.L)}" y1="${y0}" y2="${y0}" stroke="${col}" stroke-width="1.3"/>`; };
@@ -504,6 +523,24 @@ function drawDeck() {
     let bi = -1; for (let i = 2 * a; i < 2 * b; i++) if (S.M[i] > 0.5 && (bi < 0 || S.M[i] > S.M[bi])) bi = i;
     if (bi >= 0) o += `<text x="${X(S.sx[bi])}" y="${Y(S.M[bi]) + 17}" text-anchor="middle" font-size="12" font-weight="600">${nf(S.M[bi])}</text>`;
   });
+  // deflected shape (exaggerated), same load state as the moment diagram
+  $('deflsc').textContent = '';
+  if ($('defl').checked && S.d) {
+    const dd = S.d, nn = S.xs.length; let mv = 0, at = 0, mh = 0;
+    for (let i = 0; i < nn; i++) { const v = Math.abs(dd[3 * i + 1]); if (v > mv) { mv = v; at = i; } }
+    S.ci.forEach(n => (mh = Math.max(mh, Math.abs(dd[3 * n]))));
+    const ds = 38 / Math.max(mv, mh, 1e-9), DC = '#0f9d74';
+    let dp = ''; for (let i = 0; i < nn; i++) dp += (i ? 'L' : 'M') + (X(S.xs[i]) + dd[3 * i] * ds).toFixed(1) + ',' + (yD - dd[3 * i + 1] * ds).toFixed(1);
+    o += `<path d="${dp}" fill="none" stroke="${DC}" stroke-width="2.5" stroke-dasharray="7 3"/>`;
+    S.ci.forEach((n, c) => {
+      const cx = X(P.x[c]), ut = dd[3 * n], vt = dd[3 * n + 1], th = dd[3 * n + 2], Hm = P.col.H; let cp = '';
+      for (let j = 0; j <= 16; j++) { const xi = j / 16, uu = (3 * xi * xi - 2 * xi ** 3) * ut + Hm * (xi ** 3 - xi * xi) * -th; cp += (j ? 'L' : 'M') + (cx + uu * ds).toFixed(1) + ',' + (yb - xi * (yb - yD) - xi * vt * ds).toFixed(1); }
+      o += `<path d="${cp}" fill="none" stroke="${DC}" stroke-width="2.5" stroke-dasharray="7 3"/>`;
+    });
+    const px = X(S.xs[at]), py = yD - dd[3 * at + 1] * ds;
+    o += `<circle cx="${px}" cy="${py}" r="4" fill="${DC}" stroke="var(--bg)" stroke-width="2"/><text x="${clamp(px, pl + 40, W - pr - 40)}" y="${py + (dd[3 * at + 1] < 0 ? 18 : -9)}" text-anchor="middle" font-size="12" font-weight="600" style="fill:${DC}">δ = ${(dd[3 * at + 1] * 1000).toFixed(1)} mm</text>`;
+    $('deflsc').textContent = ` (×${Math.round(ds / sx).toLocaleString('en-US')})`;
+  }
   // dimensions
   const pts = [0, ...P.x, P.L], lab = ['a₁', 'l₁', 'l₂', 'a₂'];
   o += `<line x1="${X(0)}" x2="${X(P.L)}" y1="${yDim}" y2="${yDim}" stroke="var(--mute)"/>`;
@@ -570,6 +607,9 @@ document.querySelectorAll('#ctl input').forEach(el => el.addEventListener('input
   update(true);
 }));
 $('tx').addEventListener('input', () => update(false));
+$('defl').addEventListener('change', () => drawDeck());
+document.querySelectorAll('input[name=lay]').forEach(r => r.addEventListener('change', () => { try { localStorage.setItem('decklay', layout()); } catch (e) {} update(true); }));
+try { const l0 = localStorage.getItem('decklay'); const el = l0 && document.querySelector(`input[name=lay][value=${l0}]`); if (el) el.checked = true; } catch (e) {}
 document.querySelectorAll('input[name=obj]').forEach(r => r.addEventListener('change', () => { showFx(); try { localStorage.setItem('deckobj', mode()); } catch (e) {} update(false); }));
 try { const m0 = localStorage.getItem('deckobj'); const el = m0 && document.querySelector(`input[name=obj][value=${m0}]`); if (el) el.checked = true; } catch (e) {}
 showFx();
