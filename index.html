@@ -142,8 +142,8 @@ details{font-size:14px}summary{cursor:pointer;font-weight:600;min-height:32px}de
   <div class="figwrap">
     <div class="fig" id="deckfig"><svg id="deck" role="img" aria-label="Structure with loads and bending moment diagram"></svg><div class="tip" id="tip"></div></div>
     <div class="key">
-      <span><i style="background:var(--des);opacity:.35"></i>Moment (factored), current traffic position</span>
-      <span><i style="border:1.5px dashed var(--mute);background:none"></i>Envelope over all positions</span>
+      <span><i style="background:var(--des);opacity:.35"></i>Moment (factored), current traffic position · values in blue</span>
+      <span><i style="border:1.5px dashed var(--mute);background:none"></i>Envelope over all positions · max / min in grey</span>
       <span><i style="background:var(--g)"></i>G, self-weight</span>
       <span><i style="background:var(--lm)"></i>LM1 traffic</span>
       <span id="keypt" style="display:none"><i style="background:#d6336c"></i>Post-tensioning (tendon, loads, PT moment)</span>
@@ -626,18 +626,42 @@ function drawDeck() {
   ax.forEach(x => (o += `<line x1="${X(x)}" x2="${X(x)}" y1="${yTan - 36}" y2="${yTan - 5}" stroke="var(--lm)" stroke-width="3"/><path d="M${X(x) - 6},${yTan - 9}l6,9l6,-9z" fill="var(--lm)"/>`));
   if (ax.length) { const mx = clamp(X((ax[0] + ax[ax.length - 1]) / 2), pl + 60, W - pr - 60); o += `<text x="${mx}" y="${yTan - 42}" text-anchor="middle" font-size="12" font-weight="600">${P.gam.Q !== 1 ? f2(P.gam.Q) + ' × ' : ''}${ax.length} × ${nf(P.lm1.axle)} kN</text>`; }
   else o += `<text x="${W / 2}" y="${yTan - 20}" text-anchor="middle" class="ax">${P.lm1.ts ? 'Tandem is off the deck' : 'Tandem switched off'}</text>`;
-  // labels at every jump: deck moment just left / right of each column, and column top / base
+  // value labels: current curve in blue, envelope extremes in grey; simple collision avoidance
+  const placed = [], BLU = 'fill:var(--des)', GRY = 'fill:var(--mute)';
+  const put = (x, y, v, an, style, fs = 12, fw = 600) => {
+    const txt = nf(v), w = txt.length * fs * 0.6, x0 = an === 'end' ? x - w : an === 'start' ? x : x - w / 2, dir = v < 0 ? -1 : 1;
+    let yy = y;
+    for (let it = 0; it < 10; it++) { const hit = placed.find(b => x0 < b.x1 && x0 + w > b.x0 && Math.abs(yy - b.y) < fs + 1); if (!hit) break; yy = hit.y + dir * (fs + 2); }
+    placed.push({ x0, x1: x0 + w, y: yy });
+    o += `<text x="${x}" y="${yy}" text-anchor="${an}" font-size="${fs}" font-weight="${fw}" style="${style}">${txt}</text>`;
+  };
+  const yOf = v => Y(v) + (v < 0 ? -7 : 15);
+  // current curve (blue): deck moment just left / right of each column, column top, span peaks
   S.ci.forEach((n, c) => {
-    const cx = X(P.x[c]), side = [];
-    if (n > 0) side.push({ m: S.M[2 * (n - 1) + 1], dx: -5, a: 'end' });
-    if (n < S.xs.length - 1) side.push({ m: S.M[2 * n], dx: 5, a: 'start' });
-    side.forEach(sd => { if (Math.abs(sd.m) > 0.5) o += `<text x="${cx + sd.dx}" y="${Y(sd.m) + (sd.m < 0 ? -7 : 15)}" text-anchor="${sd.a}" font-size="12" font-weight="600">${nf(sd.m)}</text>`; });
+    const cx = X(P.x[c]);
+    if (n > 0) { const m = S.M[2 * (n - 1) + 1]; if (Math.abs(m) > 0.5) put(cx - 5, yOf(m), m, 'end', BLU); }
+    if (n < S.xs.length - 1) { const m = S.M[2 * n]; if (Math.abs(m) > 0.5) put(cx + 5, yOf(m), m, 'start', BLU); }
     const mt = S.C[2 * c + 1];
-    if (Math.abs(mt) > 0.5) o += `<text x="${cx + mt * k + (mt >= 0 ? 6 : -6)}" y="${yD + 16}" text-anchor="${mt >= 0 ? 'start' : 'end'}" font-size="11" fill="var(--des)" style="fill:var(--des)">${nf(mt)}</text>`;
+    if (Math.abs(mt) > 0.5) put(cx + mt * k + (mt >= 0 ? 6 : -6), yD + 16, mt, mt >= 0 ? 'start' : 'end', BLU, 11, 400);
   });
   [[S.ci[0], S.ci[1]], [S.ci[1], S.ci[2]]].forEach(([a, b]) => {
     let bi = -1; for (let i = 2 * a; i < 2 * b; i++) if (S.M[i] > 0.5 && (bi < 0 || S.M[i] > S.M[bi])) bi = i;
-    if (bi >= 0) o += `<text x="${X(S.sx[bi])}" y="${Y(S.M[bi]) + 17}" text-anchor="middle" font-size="12" font-weight="600">${nf(S.M[bi])}</text>`;
+    if (bi >= 0) put(X(S.sx[bi]), Y(S.M[bi]) + 17, S.M[bi], 'middle', BLU);
+  });
+  // envelope extremes (grey): max and min at each column, and the peak max / min inside each span
+  const RD = R.deck, eDot = (x, v) => (o += `<circle cx="${X(x)}" cy="${Y(v)}" r="2.5" style="${GRY}"/>`);
+  const eLab = (x, v) => { if (Math.abs(v) < 0.5) return; eDot(x, v); put(clamp(X(x), pl + 22, W - pr - 22), yOf(v), v, 'middle', GRY, 11, 600); };
+  P.x.forEach(xc => {
+    let mn = Infinity, mx = -Infinity;
+    RD.forEach(d => { if (Math.abs(d.x - xc) < 1e-6) { mn = Math.min(mn, d.dmin); mx = Math.max(mx, d.dmax); } });
+    if (mn < 0) eLab(xc, mn); if (mx > 0) eLab(xc, mx);
+  });
+  [[P.x[0], P.x[1]], [P.x[1], P.x[2]]].forEach(([a, b]) => {
+    let imx = -1, imn = -1;
+    RD.forEach((d, i) => { if (d.x > a + 1 && d.x < b - 1) { if (imx < 0 || d.dmax > RD[imx].dmax) imx = i; if (imn < 0 || d.dmin < RD[imn].dmin) imn = i; } });
+    const interior = i => i > 0 && i < RD.length - 1 && RD[i].x > a + 1.25 && RD[i].x < b - 1.25;
+    if (imx >= 0 && RD[imx].dmax > 0 && interior(imx)) eLab(RD[imx].x, RD[imx].dmax);
+    if (imn >= 0 && RD[imn].dmin < 0 && interior(imn)) eLab(RD[imn].x, RD[imn].dmin);
   });
   // deflected shape (exaggerated), same load state as the moment diagram
   $('deflsc').textContent = '';

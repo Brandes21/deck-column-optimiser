@@ -5,7 +5,7 @@ Interactive tool for a three-column continuous concrete bridge deck. The middle 
 Open `index.html` in a browser. No install or server needed. With GitHub Pages (Settings → Pages → branch `main`, folder `/ (root)`) it runs online.
 
 ## Model
-- 2D frame finite-element model (deck + 3 columns), Euler–Bernoulli beam elements of about 0.25 m, linear elastic, uncracked. Concrete C30/37, E_cm = 33 GPa (only affects deflections; moments depend on relative stiffness). Hover the diagram for PT alone / loads without PT / combined, at the traffic position and as envelope..
+- 2D frame finite-element model (deck + 3 columns), Euler–Bernoulli beam elements of about 0.25 m, linear elastic, uncracked. Concrete C30/37, E_cm = 33 GPa (only affects deflections; moments depend on relative stiffness). Diagram labels: current curve in blue, envelope max/min in grey. Hover the diagram for PT alone / loads without PT / combined, at the traffic position and as envelope..
 - Support layouts:
   1. Rigid column–deck joints, fixed column bases (default)
   2. Outer columns hinged at top and bottom, middle column fixed at base and rigidly joined to the deck
