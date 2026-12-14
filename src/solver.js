@@ -43,14 +43,26 @@ const FE = (() => {
 
   // Build mesh: uniform grid with column nodes inserted exactly
   function mesh(L, e, cols, extra = []) {
-    const n = Math.max(6, Math.round(L / e)), h = L / n, sp = [...cols, ...extra];
+    const n = Math.max(6, Math.round(L / e)), h = L / n, sp = [...cols, ...extra].filter(x => x >= 0 && x <= L);
     let xs = [];
     for (let i = 0; i <= n; i++) xs.push(i * h);
     xs = xs.filter((x, i) => i === 0 || i === n || sp.every(c => Math.abs(x - c) > 0.35 * h));
-    for (const c of sp) if (!xs.some(x => Math.abs(x - c) < 1e-9)) xs.push(c);
+    for (const c of sp) xs.push(c);
     xs.sort((a, b) => a - b);
-    const ci = cols.map(c => xs.findIndex(x => Math.abs(x - c) < 1e-9));
-    return { xs, ci };
+    // merge points closer than tol (avoids near-zero elements); keep ends and columns
+    const tol = Math.max(1e-6 * L, 1e-9), isCol = x => cols.some(c => Math.abs(c - x) < 1e-12), out = [xs[0]];
+    for (let i = 1; i < xs.length; i++) {
+      const x = xs[i], last = out[out.length - 1];
+      if (x - last >= tol) { out.push(x); continue; }
+      if (x === L || (isCol(x) && last !== 0 && !isCol(last))) out[out.length - 1] = x;
+    }
+    const ci = cols.map(c => nearest(out, c));
+    return { xs: out, ci };
+  }
+  function nearest(xs, x) {
+    let lo = 0, hi = xs.length - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (xs[m] <= x) lo = m; else hi = m; }
+    return Math.abs(xs[lo] - x) <= Math.abs(xs[hi] - x) ? lo : hi;
   }
 
   function cholBand(A, n, w) {
@@ -82,12 +94,14 @@ const FE = (() => {
       for (let a = 0; a < 6; a++) for (let b = 0; b < 6; b++) add(dofs[a], dofs[b], kl[a][b]);
       el.push({ l, r1: kl[2], r2: kl[5] });
     }
-    const cols = ci.map(n => column(p.E, p.col.b, p.col.t, p.col.H, p.col.top, p.col.base));
+    const pick = (v, i) => (Array.isArray(v) ? v[i] : v);   // per-column 'top'/'base' or one value for all
+    const cols = ci.map((n, i) => column(p.E, p.col.b, p.col.t, p.col.H, pick(p.col.top, i), pick(p.col.base, i)));
     cols.forEach((c, m) => {
       const n = ci[m];
       c.keep.forEach((a, i) => c.keep.forEach((b, j) => add(3 * n + a, 3 * n + b, c.Kred[i][j])));
     });
-    if (p.col.top !== 'mono' && p.col.base === 'pinned') add(3 * ci[1], 3 * ci[1], 1e3 * EA); // fixed bearing at middle column
+    // no column gives horizontal stiffness (all hinged somewhere): add a fixed bearing at the middle column
+    if (cols.reduce((s, c) => s + c.Kred[0][0], 0) < 1e-9 * EA) add(3 * ci[1], 3 * ci[1], 1e3 * EA);
     cholBand(K, nd, w);
     const solve = F => solveBand(K, nd, w, F);
     // section moments (sagging +) at element ends, given displacement vector
@@ -97,7 +111,7 @@ const FE = (() => {
         const o = 3 * k, r1 = el[k].r1, r2 = el[k].r2;
         let m1 = 0, m2 = 0;
         for (let a = 0; a < 6; a++) { m1 += r1[a] * d[o + a]; m2 += r2[a] * d[o + a]; }
-        const f = fe ? fe * el[k].l ** 2 / 12 : 0;
+        const q = typeof fe === 'number' ? fe : fe ? fe[k] : 0, f = q * el[k].l ** 2 / 12;
         out[2 * k] = -m1 - f; out[2 * k + 1] = m2 - f;
       }
     };
@@ -154,8 +168,62 @@ const FE = (() => {
     return { n, wl, lanes, axle, q };
   }
 
+  // ---- Post-tensioning: port of the GhPython tendon 'build' (parabolic segments + equivalent loads) ----
+  // pts: [{x, e}] ordered anchor, extreme, ..., extreme, anchor; e = eccentricity from deck centroid (+ up)
+  function tendon(pts, P, infl = 0.2) {
+    const n = pts.length, u = pts.map(q => q.x), v = pts.map(q => q.e);
+    if (n < 3) throw new Error('Tendon needs at least 3 points');
+    for (let i = 0; i < n - 1; i++) if (!(u[i + 1] > u[i])) throw new Error('Tendon points must be ordered along the deck');
+    const gaps = n - 3, r = Array.isArray(infl) ? infl : Array(Math.max(gaps, 1)).fill(infl);
+    const segs = [{ u0: u[0], u1: u[1], uv: u[1], yv: v[1], a: (v[0] - v[1]) / (u[0] - u[1]) ** 2 }];
+    for (let g = 0, i = 1; i < n - 2; i++, g++) {
+      const x1 = u[i], y1 = v[i], x2 = u[i + 1], y2 = v[i + 1], L = x2 - x1, dy = y2 - y1, rr = r[g] ?? r[0];
+      if (!(rr > 0 && rr < 1)) throw new Error('Inflection ratio must be between 0 and 1');
+      if (Math.abs(dy) < 1e-12) { segs.push({ u0: x1, u1: x2, uv: x1, yv: y1, a: 0 }); continue; }
+      const xi = y1 > y2 ? x1 + rr * L : x2 - rr * L, d1 = xi - x1, d2 = x2 - xi;   // measured from the higher point
+      segs.push({ u0: x1, u1: xi, uv: x1, yv: y1, a: dy / (d1 * L) });
+      segs.push({ u0: xi, u1: x2, uv: x2, yv: y2, a: -dy / (d2 * L) });
+    }
+    segs.push({ u0: u[n - 2], u1: u[n - 1], uv: u[n - 2], yv: v[n - 2], a: (v[n - 1] - v[n - 2]) / (u[n - 1] - u[n - 2]) ** 2 });
+    for (const sg of segs) sg.w = 2 * sg.a * P;                                  // equivalent load, + up
+    const s0 = segs[0], sN = segs[segs.length - 1];
+    const V0 = P * 2 * s0.a * (s0.u0 - s0.uv), V1 = -P * 2 * sN.a * (sN.u1 - sN.uv);   // anchor forces, + up
+    const ecc = x => { let sg = sN; for (const t of segs) if (x <= t.u1 + 1e-12) { sg = t; break; } return sg.yv + sg.a * (x - sg.uv) ** 2; };
+    const sum = segs.reduce((t, sg) => t + sg.w * (sg.u1 - sg.u0), 0) + V0 + V1;
+    return { segs, V0, V1, P, ecc, pts, sum, eL: v[0], eR: v[n - 1], xL: u[0], xR: u[n - 1] };
+  }
+  // p.pt = {sigma [MPa], eA:[left,right], eH:[A,B,C], eL:[span1,span2], low: 0..1, infl}
+  function prestress(p) {
+    const d = p.pt; if (!d) return null;
+    const [x1, xB, x2] = p.x, L = p.L, P = d.sigma * 1000 * p.deck.b * p.deck.h;
+    const pts = [{ x: 0, e: d.eA[0] }, { x: x1, e: d.eH[0] }, { x: x1 + d.low * (xB - x1), e: d.eL[0] }, { x: xB, e: d.eH[1] },
+                 { x: xB + d.low * (x2 - xB), e: d.eL[1] }, { x: x2, e: d.eH[2] }, { x: L, e: d.eA[1] }];
+    if (x1 < 0.01) pts.splice(0, 2, { x: 0, e: d.eH[0] });                 // column at the deck end: anchor at the high point
+    if (L - x2 < 0.01) pts.splice(pts.length - 2, 2, { x: L, e: d.eH[2] });
+    const t = tendon(pts, P, d.infl);
+    const dist = t.segs.map(sg => ({ x0: sg.u0, x1: sg.u1, q: -sg.w }));     // q = downward load on concrete
+    const nodal = [{ x: t.xL, Fx: P, Fy: t.V0, M: -t.eL * P }, { x: t.xR, Fx: -P, Fy: t.V1, M: t.eR * P }];
+    const bounds = t.segs.map(sg => sg.u1).slice(0, -1);
+    return { t, dist, nodal, P, bounds };
+  }
+  // one load case on a built model: dist [{x0,x1,q down}], nodal [{x,Fx,Fy(+up),M(ccw)}]
+  function solveCase(m, dist, nodal) {
+    const F = new Float64Array(m.nd), qe = new Float64Array(m.ne);
+    for (let k = 0; k < m.ne; k++) {
+      const xm = (m.xs[k] + m.xs[k + 1]) / 2, l = m.el[k].l; let q = 0;
+      for (const d of dist) if (xm > d.x0 && xm < d.x1) q += d.q;
+      qe[k] = q;
+      F[3 * k + 1] -= q * l / 2; F[3 * k + 2] -= q * l * l / 12; F[3 * k + 4] -= q * l / 2; F[3 * k + 5] += q * l * l / 12;
+    }
+    for (const nl of nodal) { const k = nearest(m.xs, nl.x); F[3 * k] += nl.Fx || 0; F[3 * k + 1] += nl.Fy || 0; F[3 * k + 2] += nl.M || 0; }
+    const d = m.solve(F), M = new Float64Array(m.ns), C = new Float64Array(6);
+    m.secMoments(d, M, qe); m.colMoments(d, C);
+    return { d, M, C };
+  }
+
   function analyze(p, e, full = true) {
-    const m = model(p, e), { nn, ns, nd, xs } = m;
+    const pt = prestress(p);
+    const m = model(p, e, pt ? pt.bounds : []), { nn, ns, nd, xs } = m;
     // permanent load
     const F = new Float64Array(nd);
     for (let k = 0; k < m.ne; k++) {
@@ -164,6 +232,8 @@ const FE = (() => {
     }
     const dG = m.solve(F), MG = new Float64Array(ns), CG = new Float64Array(6);
     m.secMoments(dG, MG, p.g); m.colMoments(dG, CG);
+    const gP = p.gam.P ?? 1, MP = new Float64Array(ns), CP = new Float64Array(6);
+    if (pt) { const pc = solveCase(m, pt.dist, pt.nodal); for (let s = 0; s < ns; s++) MP[s] = gP * pc.M[s]; for (let s = 0; s < 6; s++) CP[s] = gP * pc.C[s]; }
     // influence lines: unit downward load at each node
     const IL = new Float64Array(ns * nn), CIL = new Float64Array(6 * nn);
     const tmp = new Float64Array(ns), ctmp = new Float64Array(6), u = new Float64Array(nd);
@@ -175,16 +245,16 @@ const FE = (() => {
       for (let s = 0; s < 6; s++) CIL[s * nn + k] = ctmp[s];
     }
     const prep = envPrep(xs, p.L, 1.2), L1 = p.lm1;
-    const comb = (G, il) => {
+    const comb = (G, Pm, il) => {
       const E = envelope(il, xs, prep);
       const Qmax = L1.q * E.qp + L1.axle * E.tmax, Qmin = L1.q * E.qn + L1.axle * E.tmin;
       const gs = p.gam.Gsup, gi = p.gam.Ginf, gq = p.gam.Q;
-      return { Qmax, Qmin, dmax: (G > 0 ? gs : gi) * G + gq * Qmax, dmin: (G < 0 ? gs : gi) * G + gq * Qmin };
+      return { Qmax, Qmin, PT: Pm, dmax: (G > 0 ? gs : gi) * G + Pm + gq * Qmax, dmin: (G < 0 ? gs : gi) * G + Pm + gq * Qmin };
     };
     const deck = [];
-    for (let s = 0; s < ns; s++) deck.push({ x: m.sx[s], G: MG[s], ...comb(MG[s], IL.subarray(s * nn, (s + 1) * nn)) });
+    for (let s = 0; s < ns; s++) deck.push({ x: m.sx[s], G: MG[s], ...comb(MG[s], MP[s], IL.subarray(s * nn, (s + 1) * nn)) });
     const colsOut = [];
-    for (let c = 0; c < 3; c++) colsOut.push([0, 1].map(j => ({ G: CG[2 * c + j], ...comb(CG[2 * c + j], CIL.subarray((2 * c + j) * nn, (2 * c + j + 1) * nn)) })));
+    for (let c = 0; c < 3; c++) colsOut.push([0, 1].map(j => ({ G: CG[2 * c + j], ...comb(CG[2 * c + j], CP[2 * c + j], CIL.subarray((2 * c + j) * nn, (2 * c + j + 1) * nn)) })));
     // key values
     const H = m.ci.map((n, i) => {
       const cand = [];
@@ -198,7 +268,7 @@ const FE = (() => {
       return best;
     });
     const S = Math.max(spanSag[0].v, spanSag[1].v);
-    return { m, deck, cols: colsOut, H, spanSag, S, xs };
+    return { m, deck, cols: colsOut, H, spanSag, S, xs, pt };
   }
 
   function objective(r, mode) {
@@ -210,20 +280,23 @@ const FE = (() => {
     return Math.sqrt(r.H.reduce((s, h) => s + (h - r.S) ** 2, 0) / 3);   // absolute RMS difference [kNm]
   }
 
-  // One load state: uniform w on the whole deck + point loads [{x,P}] (nodes placed exactly under them)
+  // One load state: uniform w (down) on the whole deck + point loads [{x,P}] (down), plus post-tensioning if p.pt
   function snapshot(p, e, w, pts) {
     const on = pts.filter(a => a.x >= -1e-9 && a.x <= p.L + 1e-9).map(a => ({ x: Math.min(Math.max(a.x, 0), p.L), P: a.P }));
-    const m = model(p, e, on.map(a => a.x)), F = new Float64Array(m.nd);
-    for (let k = 0; k < m.ne; k++) {
-      const l = m.el[k].l;
-      F[3 * k + 1] -= w * l / 2; F[3 * k + 2] -= w * l * l / 12; F[3 * k + 4] -= w * l / 2; F[3 * k + 5] += w * l * l / 12;
+    const pt = prestress(p);
+    const m = model(p, e, [...on.map(a => a.x), ...(pt ? pt.bounds : [])]);
+    const r = solveCase(m, [{ x0: 0, x1: p.L, q: w }], on.map(a => ({ x: a.x, Fy: -a.P })));
+    const out = { sx: m.sx, M: r.M, C: r.C, ci: m.ci, xs: m.xs, d: r.d, pt };
+    if (pt) {
+      const gP = p.gam.P ?? 1, c = solveCase(m, pt.dist, pt.nodal);
+      out.MP = c.M.map(v => gP * v); out.CP = c.C.map(v => gP * v);
+      for (let i = 0; i < r.M.length; i++) r.M[i] += out.MP[i];
+      for (let i = 0; i < 6; i++) r.C[i] += out.CP[i];
+      for (let i = 0; i < r.d.length; i++) r.d[i] += gP * c.d[i];
     }
-    on.forEach(a => { const k = m.xs.findIndex(x => Math.abs(x - a.x) < 1e-9); F[3 * k + 1] -= a.P; });
-    const d = m.solve(F), M = new Float64Array(m.ns), C = new Float64Array(6);
-    m.secMoments(d, M, w); m.colMoments(d, C);
-    return { sx: m.sx, M, C, ci: m.ci, xs: m.xs };
+    return out;
   }
 
-  return { analyze, objective, lm1, model, snapshot };
+  return { analyze, objective, lm1, model, snapshot, tendon, prestress };
 })();
 if (typeof module !== 'undefined') module.exports = FE;

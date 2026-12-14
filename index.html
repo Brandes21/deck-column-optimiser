@@ -48,6 +48,8 @@ input[type=range]{width:100%;min-height:32px;accent-color:#1240e0}
 .seg input:checked+span{background:#1240e0;color:#fff;font-weight:600}.seg input:focus-visible+span{outline:2px solid var(--acc);outline-offset:1px}
 .fx{font:15px/1.5 "Cambria Math","STIX Two Math","Times New Roman",serif;text-align:center;background:var(--bg);border-radius:6px;padding:8px 6px;margin-bottom:10px;overflow-x:auto;white-space:nowrap}
 .fx sub{font-size:11px}
+.tri{display:grid;grid-template-columns:minmax(0,1fr) repeat(3,58px);gap:4px;align-items:center;margin:5px 0;font-size:14px}
+.tri input{min-height:36px;font-size:15px;padding:4px 5px}
 .note{font-size:13px;color:var(--mute);margin:6px 0 0}
 </style>
 <header class="strip">
@@ -102,6 +104,16 @@ details{font-size:14px}summary{cursor:pointer;font-weight:600;min-height:32px}de
       <label class="chk"><input type="checkbox" id="tson" checked> LM1 tandem (axle loads)</label>
       <label class="chk"><input type="checkbox" id="udl" checked> LM1 UDL</label>
     </fieldset>
+    <fieldset><legend>Post-tensioning</legend>
+      <label class="chk"><input type="checkbox" id="pton"> Post-tensioning on</label>
+      <div class="row"><label for="psig">σ<sub>cp</sub> = P / A<sub>deck</sub> [MPa]</label><input type="number" id="psig" value="5" step="0.5" min="0"></div>
+      <div class="tri"><span>e anchors L / R [m]</span><input type="number" id="peAL" value="0" step="0.01" aria-label="e left anchor"><input type="number" id="peAR" value="0" step="0.01" aria-label="e right anchor"></div>
+      <div class="tri"><span>e high A / B / C [m]</span><input type="number" id="peHA" value="0.2" step="0.01" aria-label="e high point A"><input type="number" id="peHB" value="0.2" step="0.01" aria-label="e high point B"><input type="number" id="peHC" value="0.2" step="0.01" aria-label="e high point C"></div>
+      <div class="tri"><span>e low span 1 / 2 [m]</span><input type="number" id="peL1" value="-0.2" step="0.01" aria-label="e low point span 1"><input type="number" id="peL2" value="-0.2" step="0.01" aria-label="e low point span 2"></div>
+      <div class="row"><label for="plow">Low point, fraction of span</label><input type="number" id="plow" value="0.5" step="0.05" min="0.05" max="0.95"></div>
+      <div class="row"><label for="pinf">Inflection ratio</label><input type="number" id="pinf" value="0.2" step="0.05" min="0.01" max="0.99"></div>
+      <p class="note num" id="ptinfo"></p>
+    </fieldset>
     <fieldset><legend>Load factors</legend>
       <div class="row"><label for="fG">γ<sub>G</sub> (dead load)</label><input type="number" id="fG" value="1" step="0.05" min="0"></div>
       <div class="row"><label for="fQ">γ<sub>Q</sub> (LM1)</label><input type="number" id="fQ" value="1" step="0.05" min="0"></div>
@@ -134,6 +146,7 @@ details{font-size:14px}summary{cursor:pointer;font-weight:600;min-height:32px}de
       <span><i style="border:1.5px dashed var(--mute);background:none"></i>Envelope over all positions</span>
       <span><i style="background:var(--g)"></i>G, self-weight</span>
       <span><i style="background:var(--lm)"></i>LM1 traffic</span>
+      <span id="keypt" style="display:none"><i style="background:#d6336c"></i>Post-tensioning (tendon, loads, PT moment)</span>
       <span>Moments in kNm</span>
       <label class="chk" style="margin:0 0 0 auto;color:var(--ink)"><input type="checkbox" id="defl"> Show deflection<span id="deflsc"></span></label>
     </div>
@@ -193,14 +206,26 @@ const FE = (() => {
 
   // Build mesh: uniform grid with column nodes inserted exactly
   function mesh(L, e, cols, extra = []) {
-    const n = Math.max(6, Math.round(L / e)), h = L / n, sp = [...cols, ...extra];
+    const n = Math.max(6, Math.round(L / e)), h = L / n, sp = [...cols, ...extra].filter(x => x >= 0 && x <= L);
     let xs = [];
     for (let i = 0; i <= n; i++) xs.push(i * h);
     xs = xs.filter((x, i) => i === 0 || i === n || sp.every(c => Math.abs(x - c) > 0.35 * h));
-    for (const c of sp) if (!xs.some(x => Math.abs(x - c) < 1e-9)) xs.push(c);
+    for (const c of sp) xs.push(c);
     xs.sort((a, b) => a - b);
-    const ci = cols.map(c => xs.findIndex(x => Math.abs(x - c) < 1e-9));
-    return { xs, ci };
+    // merge points closer than tol (avoids near-zero elements); keep ends and columns
+    const tol = Math.max(1e-6 * L, 1e-9), isCol = x => cols.some(c => Math.abs(c - x) < 1e-12), out = [xs[0]];
+    for (let i = 1; i < xs.length; i++) {
+      const x = xs[i], last = out[out.length - 1];
+      if (x - last >= tol) { out.push(x); continue; }
+      if (x === L || (isCol(x) && last !== 0 && !isCol(last))) out[out.length - 1] = x;
+    }
+    const ci = cols.map(c => nearest(out, c));
+    return { xs: out, ci };
+  }
+  function nearest(xs, x) {
+    let lo = 0, hi = xs.length - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (xs[m] <= x) lo = m; else hi = m; }
+    return Math.abs(xs[lo] - x) <= Math.abs(xs[hi] - x) ? lo : hi;
   }
 
   function cholBand(A, n, w) {
@@ -249,7 +274,7 @@ const FE = (() => {
         const o = 3 * k, r1 = el[k].r1, r2 = el[k].r2;
         let m1 = 0, m2 = 0;
         for (let a = 0; a < 6; a++) { m1 += r1[a] * d[o + a]; m2 += r2[a] * d[o + a]; }
-        const f = fe ? fe * el[k].l ** 2 / 12 : 0;
+        const q = typeof fe === 'number' ? fe : fe ? fe[k] : 0, f = q * el[k].l ** 2 / 12;
         out[2 * k] = -m1 - f; out[2 * k + 1] = m2 - f;
       }
     };
@@ -306,8 +331,62 @@ const FE = (() => {
     return { n, wl, lanes, axle, q };
   }
 
+  // ---- Post-tensioning: port of the GhPython tendon 'build' (parabolic segments + equivalent loads) ----
+  // pts: [{x, e}] ordered anchor, extreme, ..., extreme, anchor; e = eccentricity from deck centroid (+ up)
+  function tendon(pts, P, infl = 0.2) {
+    const n = pts.length, u = pts.map(q => q.x), v = pts.map(q => q.e);
+    if (n < 3) throw new Error('Tendon needs at least 3 points');
+    for (let i = 0; i < n - 1; i++) if (!(u[i + 1] > u[i])) throw new Error('Tendon points must be ordered along the deck');
+    const gaps = n - 3, r = Array.isArray(infl) ? infl : Array(Math.max(gaps, 1)).fill(infl);
+    const segs = [{ u0: u[0], u1: u[1], uv: u[1], yv: v[1], a: (v[0] - v[1]) / (u[0] - u[1]) ** 2 }];
+    for (let g = 0, i = 1; i < n - 2; i++, g++) {
+      const x1 = u[i], y1 = v[i], x2 = u[i + 1], y2 = v[i + 1], L = x2 - x1, dy = y2 - y1, rr = r[g] ?? r[0];
+      if (!(rr > 0 && rr < 1)) throw new Error('Inflection ratio must be between 0 and 1');
+      if (Math.abs(dy) < 1e-12) { segs.push({ u0: x1, u1: x2, uv: x1, yv: y1, a: 0 }); continue; }
+      const xi = y1 > y2 ? x1 + rr * L : x2 - rr * L, d1 = xi - x1, d2 = x2 - xi;   // measured from the higher point
+      segs.push({ u0: x1, u1: xi, uv: x1, yv: y1, a: dy / (d1 * L) });
+      segs.push({ u0: xi, u1: x2, uv: x2, yv: y2, a: -dy / (d2 * L) });
+    }
+    segs.push({ u0: u[n - 2], u1: u[n - 1], uv: u[n - 2], yv: v[n - 2], a: (v[n - 1] - v[n - 2]) / (u[n - 1] - u[n - 2]) ** 2 });
+    for (const sg of segs) sg.w = 2 * sg.a * P;                                  // equivalent load, + up
+    const s0 = segs[0], sN = segs[segs.length - 1];
+    const V0 = P * 2 * s0.a * (s0.u0 - s0.uv), V1 = -P * 2 * sN.a * (sN.u1 - sN.uv);   // anchor forces, + up
+    const ecc = x => { let sg = sN; for (const t of segs) if (x <= t.u1 + 1e-12) { sg = t; break; } return sg.yv + sg.a * (x - sg.uv) ** 2; };
+    const sum = segs.reduce((t, sg) => t + sg.w * (sg.u1 - sg.u0), 0) + V0 + V1;
+    return { segs, V0, V1, P, ecc, pts, sum, eL: v[0], eR: v[n - 1], xL: u[0], xR: u[n - 1] };
+  }
+  // p.pt = {sigma [MPa], eA:[left,right], eH:[A,B,C], eL:[span1,span2], low: 0..1, infl}
+  function prestress(p) {
+    const d = p.pt; if (!d) return null;
+    const [x1, xB, x2] = p.x, L = p.L, P = d.sigma * 1000 * p.deck.b * p.deck.h;
+    const pts = [{ x: 0, e: d.eA[0] }, { x: x1, e: d.eH[0] }, { x: x1 + d.low * (xB - x1), e: d.eL[0] }, { x: xB, e: d.eH[1] },
+                 { x: xB + d.low * (x2 - xB), e: d.eL[1] }, { x: x2, e: d.eH[2] }, { x: L, e: d.eA[1] }];
+    if (x1 < 0.01) pts.splice(0, 2, { x: 0, e: d.eH[0] });                 // column at the deck end: anchor at the high point
+    if (L - x2 < 0.01) pts.splice(pts.length - 2, 2, { x: L, e: d.eH[2] });
+    const t = tendon(pts, P, d.infl);
+    const dist = t.segs.map(sg => ({ x0: sg.u0, x1: sg.u1, q: -sg.w }));     // q = downward load on concrete
+    const nodal = [{ x: t.xL, Fx: P, Fy: t.V0, M: -t.eL * P }, { x: t.xR, Fx: -P, Fy: t.V1, M: t.eR * P }];
+    const bounds = t.segs.map(sg => sg.u1).slice(0, -1);
+    return { t, dist, nodal, P, bounds };
+  }
+  // one load case on a built model: dist [{x0,x1,q down}], nodal [{x,Fx,Fy(+up),M(ccw)}]
+  function solveCase(m, dist, nodal) {
+    const F = new Float64Array(m.nd), qe = new Float64Array(m.ne);
+    for (let k = 0; k < m.ne; k++) {
+      const xm = (m.xs[k] + m.xs[k + 1]) / 2, l = m.el[k].l; let q = 0;
+      for (const d of dist) if (xm > d.x0 && xm < d.x1) q += d.q;
+      qe[k] = q;
+      F[3 * k + 1] -= q * l / 2; F[3 * k + 2] -= q * l * l / 12; F[3 * k + 4] -= q * l / 2; F[3 * k + 5] += q * l * l / 12;
+    }
+    for (const nl of nodal) { const k = nearest(m.xs, nl.x); F[3 * k] += nl.Fx || 0; F[3 * k + 1] += nl.Fy || 0; F[3 * k + 2] += nl.M || 0; }
+    const d = m.solve(F), M = new Float64Array(m.ns), C = new Float64Array(6);
+    m.secMoments(d, M, qe); m.colMoments(d, C);
+    return { d, M, C };
+  }
+
   function analyze(p, e, full = true) {
-    const m = model(p, e), { nn, ns, nd, xs } = m;
+    const pt = prestress(p);
+    const m = model(p, e, pt ? pt.bounds : []), { nn, ns, nd, xs } = m;
     // permanent load
     const F = new Float64Array(nd);
     for (let k = 0; k < m.ne; k++) {
@@ -316,6 +395,8 @@ const FE = (() => {
     }
     const dG = m.solve(F), MG = new Float64Array(ns), CG = new Float64Array(6);
     m.secMoments(dG, MG, p.g); m.colMoments(dG, CG);
+    const gP = p.gam.P ?? 1, MP = new Float64Array(ns), CP = new Float64Array(6);
+    if (pt) { const pc = solveCase(m, pt.dist, pt.nodal); for (let s = 0; s < ns; s++) MP[s] = gP * pc.M[s]; for (let s = 0; s < 6; s++) CP[s] = gP * pc.C[s]; }
     // influence lines: unit downward load at each node
     const IL = new Float64Array(ns * nn), CIL = new Float64Array(6 * nn);
     const tmp = new Float64Array(ns), ctmp = new Float64Array(6), u = new Float64Array(nd);
@@ -327,16 +408,16 @@ const FE = (() => {
       for (let s = 0; s < 6; s++) CIL[s * nn + k] = ctmp[s];
     }
     const prep = envPrep(xs, p.L, 1.2), L1 = p.lm1;
-    const comb = (G, il) => {
+    const comb = (G, Pm, il) => {
       const E = envelope(il, xs, prep);
       const Qmax = L1.q * E.qp + L1.axle * E.tmax, Qmin = L1.q * E.qn + L1.axle * E.tmin;
       const gs = p.gam.Gsup, gi = p.gam.Ginf, gq = p.gam.Q;
-      return { Qmax, Qmin, dmax: (G > 0 ? gs : gi) * G + gq * Qmax, dmin: (G < 0 ? gs : gi) * G + gq * Qmin };
+      return { Qmax, Qmin, PT: Pm, dmax: (G > 0 ? gs : gi) * G + Pm + gq * Qmax, dmin: (G < 0 ? gs : gi) * G + Pm + gq * Qmin };
     };
     const deck = [];
-    for (let s = 0; s < ns; s++) deck.push({ x: m.sx[s], G: MG[s], ...comb(MG[s], IL.subarray(s * nn, (s + 1) * nn)) });
+    for (let s = 0; s < ns; s++) deck.push({ x: m.sx[s], G: MG[s], ...comb(MG[s], MP[s], IL.subarray(s * nn, (s + 1) * nn)) });
     const colsOut = [];
-    for (let c = 0; c < 3; c++) colsOut.push([0, 1].map(j => ({ G: CG[2 * c + j], ...comb(CG[2 * c + j], CIL.subarray((2 * c + j) * nn, (2 * c + j + 1) * nn)) })));
+    for (let c = 0; c < 3; c++) colsOut.push([0, 1].map(j => ({ G: CG[2 * c + j], ...comb(CG[2 * c + j], CP[2 * c + j], CIL.subarray((2 * c + j) * nn, (2 * c + j + 1) * nn)) })));
     // key values
     const H = m.ci.map((n, i) => {
       const cand = [];
@@ -350,7 +431,7 @@ const FE = (() => {
       return best;
     });
     const S = Math.max(spanSag[0].v, spanSag[1].v);
-    return { m, deck, cols: colsOut, H, spanSag, S, xs };
+    return { m, deck, cols: colsOut, H, spanSag, S, xs, pt };
   }
 
   function objective(r, mode) {
@@ -362,21 +443,24 @@ const FE = (() => {
     return Math.sqrt(r.H.reduce((s, h) => s + (h - r.S) ** 2, 0) / 3);   // absolute RMS difference [kNm]
   }
 
-  // One load state: uniform w on the whole deck + point loads [{x,P}] (nodes placed exactly under them)
+  // One load state: uniform w (down) on the whole deck + point loads [{x,P}] (down), plus post-tensioning if p.pt
   function snapshot(p, e, w, pts) {
     const on = pts.filter(a => a.x >= -1e-9 && a.x <= p.L + 1e-9).map(a => ({ x: Math.min(Math.max(a.x, 0), p.L), P: a.P }));
-    const m = model(p, e, on.map(a => a.x)), F = new Float64Array(m.nd);
-    for (let k = 0; k < m.ne; k++) {
-      const l = m.el[k].l;
-      F[3 * k + 1] -= w * l / 2; F[3 * k + 2] -= w * l * l / 12; F[3 * k + 4] -= w * l / 2; F[3 * k + 5] += w * l * l / 12;
+    const pt = prestress(p);
+    const m = model(p, e, [...on.map(a => a.x), ...(pt ? pt.bounds : [])]);
+    const r = solveCase(m, [{ x0: 0, x1: p.L, q: w }], on.map(a => ({ x: a.x, Fy: -a.P })));
+    const out = { sx: m.sx, M: r.M, C: r.C, ci: m.ci, xs: m.xs, d: r.d, pt };
+    if (pt) {
+      const gP = p.gam.P ?? 1, c = solveCase(m, pt.dist, pt.nodal);
+      out.MP = c.M.map(v => gP * v); out.CP = c.C.map(v => gP * v);
+      for (let i = 0; i < r.M.length; i++) r.M[i] += out.MP[i];
+      for (let i = 0; i < 6; i++) r.C[i] += out.CP[i];
+      for (let i = 0; i < r.d.length; i++) r.d[i] += gP * c.d[i];
     }
-    on.forEach(a => { const k = m.xs.findIndex(x => Math.abs(x - a.x) < 1e-9); F[3 * k + 1] -= a.P; });
-    const d = m.solve(F), M = new Float64Array(m.ns), C = new Float64Array(6);
-    m.secMoments(d, M, w); m.colMoments(d, C);
-    return { sx: m.sx, M, C, ci: m.ci, xs: m.xs, d };
+    return out;
   }
 
-  return { analyze, objective, lm1, model, snapshot };
+  return { analyze, objective, lm1, model, snapshot, tendon, prestress };
 })();
 </script><script>
 {
@@ -386,7 +470,7 @@ const f2 = v => v.toFixed(2);
 const num = id => parseFloat($(id).value);
 const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
 const tick = () => new Promise(r => setTimeout(r, 0));
-const IDS = ['L', 'nl', 'udl', 'gon', 'tson', 'fG', 'fQ', 'a1', 'a2', 'a1min', 'a1max', 'a2min', 'a2max', 'sym', 'db', 'dh', 'cb', 'ct', 'cH', 'gc', 'tx'];
+const IDS = ['pton', 'psig', 'peAL', 'peAR', 'peHA', 'peHB', 'peHC', 'peL1', 'peL2', 'plow', 'pinf', 'L', 'nl', 'udl', 'gon', 'tson', 'fG', 'fQ', 'a1', 'a2', 'a1min', 'a1max', 'a2min', 'a2max', 'sym', 'db', 'dh', 'cb', 'ct', 'cH', 'gc', 'tx'];
 try { const s = JSON.parse(localStorage.getItem('deckopt4') || 'null'); if (s) for (const k of IDS) if (k in s) { const el = $(k); if (el.type === 'checkbox') el.checked = s[k]; else el.value = s[k]; } } catch (e) {}
 const save = () => { try { const o = {}; for (const k of IDS) { const el = $(k); o[k] = el.type === 'checkbox' ? el.checked : el.value; } localStorage.setItem('deckopt4', JSON.stringify(o)); } catch (e) {} };
 
@@ -406,7 +490,9 @@ function params() {
   const L = num('L'), xB = L / 2, a1 = +$('a1').value, a2 = +$('a2').value, b = num('db'), h = num('dh');
   return { L, xB, a1, a2, x: [a1, xB, L - a2], E: 33e6, deck: { b, h },
     col: { b: num('cb'), t: num('ct'), H: num('cH'), ...LAYOUTS[layout()] },
-    g: $('gon').checked ? b * h * num('gc') : 0, gam: { Gsup: fac('fG'), Ginf: fac('fG'), Q: fac('fQ') }, lm1: lm1(b) };
+    g: $('gon').checked ? b * h * num('gc') : 0, gam: { Gsup: fac('fG'), Ginf: fac('fG'), Q: fac('fQ'), P: 1 }, lm1: lm1(b),
+    pt: $('pton').checked ? { sigma: num('psig') || 0, eA: [num('peAL') || 0, num('peAR') || 0], eH: [num('peHA') || 0, num('peHB') || 0, num('peHC') || 0],
+      eL: [num('peL1') || 0, num('peL2') || 0], low: clamp(num('plow') || 0.5, 0.05, 0.95), infl: clamp(num('pinf') || 0.2, 0.01, 0.99) } : null };
 }
 function lm1(b) {
   const n = clamp(Math.round(num('nl')) || 1, 1, 20), on = $('udl').checked, lanes = [];
@@ -448,7 +534,11 @@ function render() {
   const t = +$('tx').value;
   $('txv').textContent = f2(t) + ' m and ' + f2(t + 1.2) + ' m';
   const L1 = P.lm1;
-  $('combo').textContent = `${f2(P.gam.Gsup)}·G + ${f2(P.gam.Q)}·LM1`;
+  $('combo').textContent = `${f2(P.gam.Gsup)}·G + ${f2(P.gam.Q)}·LM1` + (P.pt ? ' + PT' : '');
+  $('keypt').style.display = P.pt ? '' : 'none';
+  if (S.pt) { const t = S.pt.t, A = P.deck.b * P.deck.h, out = t.pts.some(q => Math.abs(q.e) > P.deck.h / 2);
+    $('ptinfo').textContent = `P = ${f2(P.pt.sigma)} MPa × ${f2(A)} m² = ${nf(S.pt.P)} kN · ΣV = ${t.sum.toFixed(1)} kN` + (out ? ' · e outside deck!' : ''); }
+  else $('ptinfo').textContent = '';
 
   const dev = R.H.map(h => (R.S > 0.5 ? (h - R.S) / R.S : NaN)), md = Math.max(...dev.map(Math.abs));
   if (OPT && !running && OPT.key !== keyOf()) $('status').textContent = 'Inputs changed';
@@ -462,7 +552,7 @@ function render() {
 
   drawDeck();
 }
-const keyOf = () => JSON.stringify([mode(), P.L, P.deck, P.col, P.g, P.lm1, P.gam, $('a1').min, $('a1').max, $('a2').min, $('a2').max, $('sym').checked]);
+const keyOf = () => JSON.stringify([mode(), P.pt, P.L, P.deck, P.col, P.g, P.lm1, P.gam, $('a1').min, $('a1').max, $('a2').min, $('a2').max, $('sym').checked]);
 
 let lastW = 0;
 function drawDeck() {
@@ -472,8 +562,10 @@ function drawDeck() {
   let maxH = 1, maxS = 1;
   R.deck.forEach(d => { maxH = Math.max(maxH, -d.dmin); maxS = Math.max(maxS, d.dmax); });
   for (const v of S.M) { maxH = Math.max(maxH, -v); maxS = Math.max(maxS, v); }
+  if (S.MP) for (const v of S.MP) { maxH = Math.max(maxH, -v); maxS = Math.max(maxS, v); }
   const k = clamp(W * 0.12, 60, 120) / Math.max(maxH, maxS);
-  const yTan = 64, yQ = 92, yG = 120, yD = yG + 36 + maxH * k, Hc = P.col.H * sx, yb = yD + Hc;
+  const T = S.pt ? 150 : 0;
+  const yTan = 64 + T, yQ = 92 + T, yG = 120 + T, yD = yG + 36 + maxH * k, Hc = P.col.H * sx, yb = yD + Hc;
   const yDim = Math.max(yD + maxS * k, yb + 10) + 26, Ht = yDim + 30;
   if (Math.abs(fig.clientHeight - Ht) > 1) fig.style.height = Ht + 'px';
   const Y = m => yD + m * k;
@@ -491,6 +583,30 @@ function drawDeck() {
     const tx = cx + mb * k + (mb >= 0 ? 6 : -6);
     if (Math.abs(mb) > 0.5) o += `<text x="${tx}" y="${yb - 6}" text-anchor="${mb >= 0 ? 'start' : 'end'}" font-size="11" style="fill:var(--des)">${nf(mb)}</text>`;
   });
+  // post-tensioning: PT-only moment line, tendon band and equivalent loads
+  if (S.pt && S.MP) {
+    const PC = '#d6336c', t = S.pt.t;
+    let mp = ''; for (let i = 0; i < S.MP.length; i++) mp += (i ? 'L' : 'M') + X(S.sx[i]).toFixed(1) + ',' + Y(S.MP[i]).toFixed(1);
+    o += `<path d="${mp}" fill="none" stroke="${PC}" stroke-width="2"/>`;
+    const yc = 30, hh = 13, ey = ev => yc - ev / (P.deck.h / 2) * hh;
+    o += `<rect x="${X(0)}" y="${yc - hh}" width="${X(P.L) - X(0)}" height="${2 * hh}" fill="var(--zone)" stroke="var(--ink)" stroke-width="1"/>`;
+    let tp = ''; for (let j = 0; j <= 400; j++) { const x = P.L * j / 400; tp += (j ? 'L' : 'M') + X(x).toFixed(1) + ',' + ey(t.ecc(x)).toFixed(1); }
+    o += `<path d="${tp}" fill="none" stroke="${PC}" stroke-width="2"/>`;
+    t.pts.forEach(q => (o += `<path d="M${X(q.x) - 4},${ey(q.e) - 4}l8,8M${X(q.x) - 4},${ey(q.e) + 4}l8,-8" stroke="${PC}" stroke-width="2.2"/>`));
+    const yb0 = 100, wmax = Math.max(...t.segs.map(sg => Math.abs(sg.w)), 1e-9), bh = 30;
+    t.segs.forEach(sg => {
+      if (Math.abs(sg.w) < 1e-9) return;
+      const x0 = X(sg.u0), x1 = X(sg.u1), hgt = sg.w / wmax * bh, up = sg.w > 0, col = up ? PC : '#257de0';
+      o += `<rect x="${x0}" y="${Math.min(yb0, yb0 - hgt)}" width="${x1 - x0}" height="${Math.abs(hgt)}" fill="${col}" fill-opacity=".12" stroke="${col}" stroke-width="1"/>`;
+      const m = Math.max(1, Math.round((x1 - x0) / 16));
+      for (let j = 0; j < m; j++) { const ax = x0 + (j + 0.5) * (x1 - x0) / m, tip = up ? yb0 - hgt : yb0 - hgt; o += `<line x1="${ax}" x2="${ax}" y1="${yb0}" y2="${tip}" stroke="${col}" stroke-width="1"/><path d="M${ax - 2.5},${tip + (up ? 4 : -4)}l2.5,${up ? -4 : 4}l2.5,${up ? 4 : -4}" fill="none" stroke="${col}" stroke-width="1"/>`; }
+      if (x1 - x0 > 40) o += `<text x="${(x0 + x1) / 2}" y="${up ? yb0 - hgt - 4 : yb0 - hgt + 13}" text-anchor="middle" font-size="11" style="fill:${col}">${sg.w > 0 ? '+' : ''}${sg.w.toFixed(1)}</text>`;
+    });
+    o += `<line x1="${X(0)}" x2="${X(P.L)}" y1="${yb0}" y2="${yb0}" stroke="var(--ink)" stroke-width="1"/>`;
+    [[t.xL, t.V0, 'start'], [t.xR, t.V1, 'end']].forEach(([x, V, an]) => { if (Math.abs(V) < 1e-6) return; const tip = yb0 - Math.sign(V) * (bh + 8);
+      o += `<line x1="${X(x)}" x2="${X(x)}" y1="${yb0}" y2="${tip}" stroke="var(--ink)" stroke-width="2"/><path d="M${X(x) - 4},${tip + Math.sign(V) * 6}l4,${-Math.sign(V) * 6}l4,${Math.sign(V) * 6}" fill="none" stroke="var(--ink)" stroke-width="2"/><text x="${X(x) + (an === 'start' ? 6 : -6)}" y="${tip + (V > 0 ? 4 : 2)}" text-anchor="${an}" font-size="11" font-weight="600">V = ${V > 0 ? '+' : ''}${nf(V)} kN</text>`; });
+    o += `<text x="${X(0)}" y="${yc - hh - 4}" font-size="12" font-weight="600" style="fill:${PC}">Tendon, P = ${nf(S.pt.P)} kN (e exaggerated) · equivalent loads [kN/m]</text>`;
+  }
   // structure in black
   o += `<line x1="${X(0)}" x2="${X(P.L)}" y1="${yD}" y2="${yD}" stroke="var(--ink)" stroke-width="3" stroke-linecap="square"/>`;
   P.x.forEach((x, c) => {
@@ -559,7 +675,12 @@ function drawDeck() {
     const r = s.getBoundingClientRect(), px = ev.clientX - r.left, x = clamp((px - pl) / sx, 0, P.L);
     const i = near(S.sx, x), e = R.deck[near(R.m.sx, S.sx[i])];
     hl.style.display = ''; hl.setAttribute('x1', X(S.sx[i])); hl.setAttribute('x2', X(S.sx[i]));
-    tip.innerHTML = `<b>x = ${f2(S.sx[i])} m</b><div class="k"><span>M at this position</span><span class="num">${nf(S.M[i])}</span></div><div class="k"><span>Envelope max</span><span class="num">${nf(e.dmax)}</span></div><div class="k"><span>Envelope min</span><span class="num">${nf(e.dmin)}</span></div><div class="note" style="margin:2px 0 0">kNm</div>`;
+    const kv = (n, v, b) => `<div class="k"><span>${n}</span><span class="num"${b ? ' style="font-weight:600"' : ''}>${nf(v)}</span></div>`, hd = t => `<div style="margin-top:4px;color:var(--mute);font-size:12px">${t}</div>`;
+    tip.innerHTML = `<b>x = ${f2(S.sx[i])} m</b>` + (S.MP
+      ? kv('PT alone', S.MP[i]) + kv('Loads without PT', S.M[i] - S.MP[i]) + kv('Combined', S.M[i], 1)
+        + hd('Envelope over all traffic positions') + `<div style="display:grid;grid-template-columns:auto auto auto;gap:0 12px"><span></span><span class="num" style="text-align:right;color:var(--mute)">max</span><span class="num" style="text-align:right;color:var(--mute)">min</span>`
+        + [['PT alone', e.PT, e.PT, 0], ['Loads without PT', e.dmax - e.PT, e.dmin - e.PT, 0], ['Combined', e.dmax, e.dmin, 1]].map(([n, a, b2, bo]) => `<span>${n}</span><span class="num" style="text-align:right${bo ? ';font-weight:600' : ''}">${nf(a)}</span><span class="num" style="text-align:right${bo ? ';font-weight:600' : ''}">${nf(b2)}</span>`).join('') + '</div>'
+      : kv('M at this position', S.M[i], 1) + kv('Envelope max', e.dmax) + kv('Envelope min', e.dmin)) + '<div class="note" style="margin:2px 0 0">kNm</div>';
     tip.style.display = 'block'; const tw = tip.offsetWidth; tip.style.left = (px + 14 + tw > W ? px - tw - 14 : px + 14) + 'px'; tip.style.top = (yG + 10) + 'px';
   };
   hit.onpointerleave = () => { tip.style.display = 'none'; hl.style.display = 'none'; };

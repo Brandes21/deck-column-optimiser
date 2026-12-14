@@ -21,11 +21,14 @@ input[type=range]{width:100%;min-height:32px;accent-color:#1240e0}
 .btn:disabled{opacity:.6;cursor:progress}
 .prog{height:6px;border-radius:3px;background:var(--line);margin-top:8px;overflow:hidden}.prog i{display:block;height:100%;width:0;background:var(--acc)}
 .seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px;margin-bottom:10px}
+.seg.one{grid-template-columns:1fr}
 .seg label{position:relative}.seg input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
 .seg span{display:flex;align-items:center;justify-content:center;min-height:40px;border-radius:6px;font-size:14px;text-align:center;padding:2px 6px}
 .seg input:checked+span{background:#1240e0;color:#fff;font-weight:600}.seg input:focus-visible+span{outline:2px solid var(--acc);outline-offset:1px}
 .fx{font:15px/1.5 "Cambria Math","STIX Two Math","Times New Roman",serif;text-align:center;background:var(--bg);border-radius:6px;padding:8px 6px;margin-bottom:10px;overflow-x:auto;white-space:nowrap}
 .fx sub{font-size:11px}
+.tri{display:grid;grid-template-columns:minmax(0,1fr) repeat(3,58px);gap:4px;align-items:center;margin:5px 0;font-size:14px}
+.tri input{min-height:36px;font-size:15px;padding:4px 5px}
 .note{font-size:13px;color:var(--mute);margin:6px 0 0}
 </style>
 <header class="strip">
@@ -63,7 +66,14 @@ details{font-size:14px}summary{cursor:pointer;font-weight:600;min-height:32px}de
       <div class="sl"><div class="top"><label for="a2">Right cantilever a₂</label><span class="num" id="a2v"></span></div>
         <input type="range" id="a2" min="0" max="15" step="0.01" value="6">
         <div class="rng"><span>min</span><input type="number" id="a2min" value="0" step="0.5" aria-label="a2 minimum"><span>max</span><input type="number" id="a2max" value="15" step="0.5" aria-label="a2 maximum"></div></div>
-      <label class="chk"><input type="checkbox" id="sym"> Keep a₁ = a₂ (symmetric)</label>
+      <label class="chk"><input type="checkbox" id="sym" checked> Keep a₁ = a₂ (symmetric)</label>
+    </fieldset>
+    <fieldset><legend>Support layout</legend>
+      <div class="seg one" role="radiogroup" aria-label="Support layout">
+        <label><input type="radio" name="lay" value="rigid" checked><span>Rigid joints, fixed bases</span></label>
+        <label><input type="radio" name="lay" value="hinged"><span>Outer columns hinged top + bottom, middle fixed</span></label>
+        <label><input type="radio" name="lay" value="pinbase"><span>Rigid joints, pinned bases</span></label>
+      </div>
     </fieldset>
     <fieldset><legend>Traffic LM1</legend>
       <div class="row"><label for="nl">Number of lanes</label><input type="number" id="nl" value="2" min="1" max="6" step="1"></div>
@@ -72,6 +82,16 @@ details{font-size:14px}summary{cursor:pointer;font-weight:600;min-height:32px}de
       <label class="chk"><input type="checkbox" id="gon" checked> Dead load G</label>
       <label class="chk"><input type="checkbox" id="tson" checked> LM1 tandem (axle loads)</label>
       <label class="chk"><input type="checkbox" id="udl" checked> LM1 UDL</label>
+    </fieldset>
+    <fieldset><legend>Post-tensioning</legend>
+      <label class="chk"><input type="checkbox" id="pton"> Post-tensioning on</label>
+      <div class="row"><label for="psig">σ<sub>cp</sub> = P / A<sub>deck</sub> [MPa]</label><input type="number" id="psig" value="5" step="0.5" min="0"></div>
+      <div class="tri"><span>e anchors L / R [m]</span><input type="number" id="peAL" value="0" step="0.01" aria-label="e left anchor"><input type="number" id="peAR" value="0" step="0.01" aria-label="e right anchor"></div>
+      <div class="tri"><span>e high A / B / C [m]</span><input type="number" id="peHA" value="0.2" step="0.01" aria-label="e high point A"><input type="number" id="peHB" value="0.2" step="0.01" aria-label="e high point B"><input type="number" id="peHC" value="0.2" step="0.01" aria-label="e high point C"></div>
+      <div class="tri"><span>e low span 1 / 2 [m]</span><input type="number" id="peL1" value="-0.2" step="0.01" aria-label="e low point span 1"><input type="number" id="peL2" value="-0.2" step="0.01" aria-label="e low point span 2"></div>
+      <div class="row"><label for="plow">Low point, fraction of span</label><input type="number" id="plow" value="0.5" step="0.05" min="0.05" max="0.95"></div>
+      <div class="row"><label for="pinf">Inflection ratio</label><input type="number" id="pinf" value="0.2" step="0.05" min="0.01" max="0.99"></div>
+      <p class="note num" id="ptinfo"></p>
     </fieldset>
     <fieldset><legend>Load factors</legend>
       <div class="row"><label for="fG">γ<sub>G</sub> (dead load)</label><input type="number" id="fG" value="1" step="0.05" min="0"></div>
@@ -105,7 +125,9 @@ details{font-size:14px}summary{cursor:pointer;font-weight:600;min-height:32px}de
       <span><i style="border:1.5px dashed var(--mute);background:none"></i>Envelope over all positions</span>
       <span><i style="background:var(--g)"></i>G, self-weight</span>
       <span><i style="background:var(--lm)"></i>LM1 traffic</span>
+      <span id="keypt" style="display:none"><i style="background:#d6336c"></i>Post-tensioning (tendon, loads, PT moment)</span>
       <span>Moments in kNm</span>
+      <label class="chk" style="margin:0 0 0 auto;color:var(--ink)"><input type="checkbox" id="defl"> Show deflection<span id="deflsc"></span></label>
     </div>
     <div class="trk">
       <div class="top"><label for="tx"><b>Traffic position:</b> tandem axles at</label><span class="num" id="txv"></span></div>
