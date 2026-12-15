@@ -16,6 +16,9 @@ Open `index.html` in a browser. No install or server needed. With GitHub Pages (
 - The diagram shows one load state (tandem at the slider position, UDL on the whole deck) with the envelope dashed; optional deflected shape.
 - M_hog,i is the largest hogging moment just left or right of column i; M_sag is the largest sagging moment in either span.
 
+## Project files
+"Save project" downloads all settings (geometry, loads, factors, post-tensioning, layout, objective) as a `.json` file, plus a summary of the current result. "Open project" loads such a file back.
+
 ## Objectives (i = A, B, C)
 | Objective | Formula |
 |---|---|

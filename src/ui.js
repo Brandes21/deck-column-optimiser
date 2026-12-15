@@ -294,6 +294,44 @@ document.querySelectorAll('input[name=obj]').forEach(r => r.addEventListener('ch
 try { const m0 = localStorage.getItem('deckobj'); const el = m0 && document.querySelector(`input[name=obj][value=${m0}]`); if (el) el.checked = true; } catch (e) {}
 showFx();
 $('run').addEventListener('click', optimise);
+// ---- project files: save all settings to JSON, open them again ----
+let DL = null;
+try { if (window.claude && typeof window.claude.use === 'function') window.claude.use('downloads').then(d => (DL = d)).catch(() => {}); } catch (e) {}
+const radio = (name, v) => { const el = document.querySelector(`input[name=${name}][value=${v}]`); if (el) el.checked = true; };
+function projectData() {
+  const inputs = {};
+  for (const k of IDS) { const el = $(k); inputs[k] = el.type === 'checkbox' ? el.checked : el.value; }
+  return { app: 'deck-column-optimiser', version: 1, saved: new Date().toString(), inputs, objective: mode(), layout: layout(),
+    result: R ? { a1: P.a1, a2: P.a2, H: R.H.map(v => Math.round(v)), S: Math.round(R.S) } : null };
+}
+async function saveProject() {
+  const d = new Date(), pad = n => String(n).padStart(2, '0');
+  const fn = `deck-project-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.json`, data = JSON.stringify(projectData(), null, 2);
+  if (DL) {
+    try { await DL.save({ filename: fn, data }); $('pmsg').textContent = 'Saved ' + fn; } catch (e) { $('pmsg').textContent = 'Save cancelled'; }
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([data], { type: 'application/json' })), a = document.createElement('a');
+  a.href = url; a.download = fn; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+  $('pmsg').textContent = 'Downloaded ' + fn;
+}
+function openProject(o, name) {
+  if (!o || o.app !== 'deck-column-optimiser' || !o.inputs) throw new Error('not a project file');
+  for (const k of IDS) if (k in o.inputs) { const el = $(k); if (el.type === 'checkbox') el.checked = !!o.inputs[k]; else el.value = o.inputs[k]; }
+  if (o.objective) radio('obj', o.objective);
+  if (o.layout) radio('lay', o.layout);
+  try { localStorage.setItem('deckobj', mode()); localStorage.setItem('decklay', layout()); } catch (e) {}
+  showFx(); OPT = null; $('status').textContent = ''; $('pmsg').textContent = 'Opened ' + name;
+  limits(); if (o.inputs.a1 !== undefined) { $('a1').value = o.inputs.a1; $('a2').value = o.inputs.a2; }
+  update(true);
+}
+$('psave').addEventListener('click', saveProject);
+$('pfile').addEventListener('change', async ev => {
+  const f = ev.target.files && ev.target.files[0]; if (!f) return;
+  try { openProject(JSON.parse(await f.text()), f.name); } catch (e) { $('pmsg').textContent = 'Could not open ' + f.name + ' (' + e.message + ')'; }
+  ev.target.value = '';
+});
+
 const ro = new ResizeObserver(() => { if (R && $('deck').clientWidth !== lastW) drawDeck(); });
 ro.observe($('deckfig'));
 limits(); P = params(); R = FE.analyze(P, meshE(P.L)); snap(); render();

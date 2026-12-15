@@ -29,6 +29,9 @@ input[type=range]{width:100%;min-height:32px;accent-color:#1240e0}
 .fx sub{font-size:11px}
 .tri{display:grid;grid-template-columns:minmax(0,1fr) repeat(3,58px);gap:4px;align-items:center;margin:5px 0;font-size:14px}
 .tri input{min-height:36px;font-size:15px;padding:4px 5px}
+.pj{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.btn2{display:flex;align-items:center;justify-content:center;font:600 14px Inter,sans-serif;background:var(--bg);color:var(--acc);border:1.5px solid var(--acc);border-radius:8px;min-height:44px;cursor:pointer;text-align:center;padding:4px 8px}
+.btn2:focus-within,.btn2:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .note{font-size:13px;color:var(--mute);margin:6px 0 0}
 </style>
 <header class="strip">
@@ -58,6 +61,10 @@ details{font-size:14px}summary{cursor:pointer;font-weight:600;min-height:32px}de
 </style>
 <section class="band main">
   <form class="ctl" id="ctl" autocomplete="off" onsubmit="return false">
+    <fieldset><legend>Project</legend>
+      <div class="pj"><button type="button" class="btn2" id="psave">Save project</button><label class="btn2" for="pfile">Open project<input type="file" id="pfile" accept=".json,application/json" hidden></label></div>
+      <p class="note" id="pmsg"></p>
+    </fieldset>
     <fieldset><legend>Geometry</legend>
       <div class="row"><label for="L">Total length L [m]</label><input type="number" id="L" value="60" min="10" step="0.5"></div>
       <div class="sl"><div class="top"><label for="a1">Left cantilever a₁</label><span class="num" id="a1v"></span></div>
